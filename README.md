@@ -1,6 +1,9 @@
 # VoxTale — AI-Powered Context-Aware Audiobook Generator
 
-VoxTale converts PDF documents into expressive, human-like audiobooks **100% locally** — understanding scene context, character identities, dialogue, emotions, pauses, and narration atmospheres.
+**[Live Demo → https://voxtale.pages.dev](https://voxtale.pages.dev)** *(Free · On-Device Client-Side AI · Unlimited Bandwidth)*  
+Mirror (GitHub Pages): [https://rishikesh807507.github.io/voxtale/](https://rishikesh807507.github.io/voxtale/)
+
+VoxTale converts PDF documents into expressive, human-like audiobooks **100% free** — understanding scene context, character identities, dialogue, emotions, pauses, and narration atmospheres.
 
 Includes the **Narration Experience Studio**:
 - **6 Content Formats**: Complete Edition, Concise Edition, Quick Summary, Simplified Edition, Study Edition, and Revision Edition (+ 5-level Detail slider).
