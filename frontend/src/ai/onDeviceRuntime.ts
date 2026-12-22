@@ -36,6 +36,14 @@ let activeEmotionPipe:
   | ((text: string, opts?: Record<string, unknown>) => Promise<Array<{ label: string; score: number }>>)
   | null = null;
 
+let activeKokoroId = '';
+let activeKokoroEngine: {
+  generate: (
+    text: string,
+    opts: { voice: string; speed?: number }
+  ) => Promise<{ toBlob?: () => Blob; audio: Float32Array; sampling_rate: number }>;
+} | null = null;
+
 export async function releaseAllOnDeviceModels(): Promise<void> {
   if (activeWebLlmEngine?.unload) {
     await activeWebLlmEngine.unload().catch(() => {});
@@ -48,6 +56,55 @@ export async function releaseAllOnDeviceModels(): Promise<void> {
   }
   activeEmotionPipe = null;
   activeEmotionId = '';
+  activeKokoroEngine = null;
+  activeKokoroId = '';
+}
+
+const KOKORO_THEME_VOICES: Record<NarrationAtmosphereId, string> = {
+  original: 'af_heart',
+  cinematic: 'am_adam',
+  horror: 'bm_george',
+  fantasy: 'bf_emma',
+  educational: 'am_michael',
+  calm: 'af_bella',
+  documentary: 'bm_george',
+  conversational: 'af_heart',
+  dramatic_dialogue: 'am_adam',
+};
+
+/** REAL on-device Kokoro-82M neural TTS synthesis returning a playable WAV Blob URL. */
+export async function synthesizeWithKokoro(
+  modelId: string,
+  text: string,
+  atmosphere: NarrationAtmosphereId,
+  speed = 1.0
+): Promise<string | null> {
+  if (!modelId || !modelId.startsWith('kokoro')) return null;
+  try {
+    if (!activeKokoroEngine || activeKokoroId !== modelId) {
+      await releaseAllOnDeviceModels();
+      const cdn = 'https://cdn.jsdelivr.net/npm/kokoro-js@1.2.1/+esm';
+      const mod = (await import(/* @vite-ignore */ cdn)) as {
+        KokoroTTS: {
+          from_pretrained: (repo: string, opts?: Record<string, unknown>) => Promise<typeof activeKokoroEngine>;
+        };
+      };
+      const dtype = modelId.includes('fp16') ? 'fp16' : 'q8';
+      activeKokoroEngine = await mod.KokoroTTS.from_pretrained('onnx-community/Kokoro-82M-v1.0-ONNX', {
+        dtype,
+      });
+      activeKokoroId = modelId;
+    }
+    if (!activeKokoroEngine) return null;
+    const voice = KOKORO_THEME_VOICES[atmosphere] || 'af_heart';
+    const out = await activeKokoroEngine.generate(text.slice(0, 600), { voice, speed });
+    if (out.toBlob) {
+      return URL.createObjectURL(out.toBlob());
+    }
+    return null;
+  } catch {
+    return null;
+  }
 }
 
 export async function downloadModelOnDemand(

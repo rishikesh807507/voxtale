@@ -104,7 +104,8 @@ export function ModelManagerPage() {
       const map: Record<string, InstalledModelRecord> = {};
       for (const r of recs) map[r.id] = r;
       setInstalled(map);
-      toast.show(`${m.name} cached on your device.`, 'success');
+      // Automatically activate the newly downloaded model as preferred!
+      await setPreferredModel(m);
     } catch (e) {
       toast.show(
         e instanceof Error ? e.message : `Could not download ${m.name}. Check browser compatibility or network.`,

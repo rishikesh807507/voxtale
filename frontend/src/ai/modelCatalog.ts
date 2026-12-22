@@ -46,7 +46,7 @@ export const ADAPTIVE_PROFILES: Record<ProfileId, AdaptiveProfileSpec> = {
     label: 'Balanced',
     tagline: 'Best mix of speed, quality & memory',
     recommendedLlmId: 'Qwen2.5-0.5B-Instruct-q4f16_1-MLC',
-    recommendedEmotionId: 'Xenova/distilroberta-base-emotion',
+    recommendedEmotionId: 'onnx-community/emotion-english-distilroberta-base-ONNX',
     recommendedTtsId: 'kokoro-82m-q8',
     maxChapterChunkWords: 1500,
     workerConcurrency: 1,
@@ -57,7 +57,7 @@ export const ADAPTIVE_PROFILES: Record<ProfileId, AdaptiveProfileSpec> = {
     label: 'High Quality',
     tagline: 'Full on-device intelligence (WebGPU desktop)',
     recommendedLlmId: 'Qwen3-1.7B-q4f16_1-MLC',
-    recommendedEmotionId: 'Xenova/distilroberta-base-emotion',
+    recommendedEmotionId: 'onnx-community/emotion-english-distilroberta-base-ONNX',
     recommendedTtsId: 'kokoro-82m-fp16',
     maxChapterChunkWords: 1800,
     workerConcurrency: 1,
@@ -109,9 +109,9 @@ export const MODEL_CATALOG: OnDeviceModel[] = [
     sourceRepo: 'browser/speechSynthesis',
     builtIn: true,
   },
-  // On-demand downloadable Emotion ONNX model
+  // On-demand downloadable Emotion ONNX model (verified public HuggingFace conversion)
   {
-    id: 'Xenova/distilroberta-base-emotion',
+    id: 'onnx-community/emotion-english-distilroberta-base-ONNX',
     name: 'DistilRoBERTa Emotion (ONNX)',
     category: 'emotion',
     engine: 'transformers',
@@ -120,8 +120,8 @@ export const MODEL_CATALOG: OnDeviceModel[] = [
     quantization: 'q8 ONNX',
     requiresWebGPU: false,
     minProfile: 'balanced',
-    description: 'Runs in-browser via ONNX Runtime Web (WebGPU or WASM CPU fallback) for nuanced emotion scoring.',
-    sourceRepo: 'Xenova/distilroberta-base-emotion',
+    description: 'Official ONNX conversion of j-hartmann/emotion-english-distilroberta-base (WebGPU or WASM CPU).',
+    sourceRepo: 'onnx-community/emotion-english-distilroberta-base-ONNX',
   },
   // On-demand downloadable Neural TTS models
   {

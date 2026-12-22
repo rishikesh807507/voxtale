@@ -22,6 +22,8 @@ import {
 } from 'lucide-react';
 import { api } from '../services/api';
 import { speakOnDevice, stopOnDeviceSpeech, WebAudioAmbience } from '../ai/ttsClient';
+import { synthesizeWithKokoro } from '../ai/onDeviceRuntime';
+import { localStore } from '../ai/storage';
 import type { Book, Bookmark, Chapter, CharacterItem, Passage, SystemCapabilities } from '../types';
 import { ATMOSPHERE_OPTIONS, CONTENT_FORMAT_OPTIONS, EMOTION_STYLES } from '../utils/constants';
 import { formatDuration, speakerLabel } from '../utils/format';
@@ -186,15 +188,31 @@ export function PlayerPage({
     };
   }, []);
 
-  const playOnDeviceFrom = (startIdx = 0) => {
+  const playOnDeviceFrom = async (startIdx = 0) => {
     if (!book || !passages.length) return;
     stopOnDeviceSpeech();
     if (book.config?.background_ambience) {
       ambienceRef.current?.start(book.narration_atmosphere, 0.035);
     }
     setPlaying(true);
+
+    // Check if user downloaded Kokoro-82M neural TTS in Model Manager!
+    const [installedRecs, prefModels] = await Promise.all([
+      localStore.listInstalledModels(),
+      localStore.getSetting<Record<'llm' | 'emotion' | 'tts', string>>('preferred_models', {
+        llm: 'extractive-builtin',
+        emotion: 'lexicon-builtin',
+        tts: 'browser-speech',
+      }),
+    ]);
+    const installedIds = new Set(installedRecs.map((r) => r.id));
+    const kokoroId =
+      prefModels.tts && prefModels.tts.startsWith('kokoro') && installedIds.has(prefModels.tts)
+        ? prefModels.tts
+        : '';
+
     let idx = Math.max(0, startIdx);
-    const next = () => {
+    const next = async () => {
       if (idx >= passages.length) {
         setPlaying(false);
         setOnDeviceActiveIdx(-1);
@@ -204,8 +222,34 @@ export function PlayerPage({
       const p = passages[idx];
       setOnDeviceActiveIdx(idx);
       idx++;
+      const text = p.transformed_text || p.text;
+
+      // Try real Kokoro-82M neural voice first if downloaded!
+      if (kokoroId) {
+        const blobUrl = await synthesizeWithKokoro(
+          kokoroId,
+          text,
+          book.narration_atmosphere,
+          speed * (book.config?.speaking_speed || 1)
+        );
+        if (blobUrl) {
+          const el = new Audio(blobUrl);
+          el.volume = muted ? 0 : volume;
+          el.onended = () => {
+            URL.revokeObjectURL(blobUrl);
+            next();
+          };
+          el.onerror = () => {
+            URL.revokeObjectURL(blobUrl);
+            next();
+          };
+          el.play().catch(() => next());
+          return;
+        }
+      }
+
       speakOnDevice({
-        text: p.transformed_text || p.text,
+        text,
         atmosphere: book.narration_atmosphere,
         emotion: p.emotion,
         intensity: p.intensity,
