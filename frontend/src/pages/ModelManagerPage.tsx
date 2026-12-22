@@ -149,6 +149,34 @@ export function ModelManagerPage() {
     loadAll();
   };
 
+  const installPack = async (includeLlm: boolean) => {
+    const ids = includeLlm
+      ? [
+          'kokoro-82m-q8',
+          'onnx-community/emotion-english-distilroberta-base-ONNX',
+          'Qwen2.5-0.5B-Instruct-q4f16_1-MLC',
+        ]
+      : ['kokoro-82m-q8', 'onnx-community/emotion-english-distilroberta-base-ONNX'];
+    for (const id of ids) {
+      if (installed[id]) continue;
+      const model = MODEL_CATALOG.find((m) => m.id === id);
+      if (!model) continue;
+      const compat = checkModelCompatibility(model, hw);
+      if (!compat.compatible) {
+        toast.show(`Skipped ${model.name}: ${compat.reason}`, 'info');
+        continue;
+      }
+      await handleDownload(model);
+    }
+  };
+
+  const packInstalled =
+    Boolean(installed['kokoro-82m-q8']) &&
+    Boolean(installed['onnx-community/emotion-english-distilroberta-base-ONNX']);
+  const fullPackInstalled =
+    packInstalled && Boolean(installed['Qwen2.5-0.5B-Instruct-q4f16_1-MLC']);
+  const isDownloadingAny = Object.keys(downloading).length > 0;
+
   const categories: Array<{ id: ModelCategory; title: string; subtitle: string }> = [
     { id: 'tts', title: 'Speech Synthesis Models', subtitle: 'On-device voices that synthesize narration inside your browser.' },
     { id: 'emotion', title: 'Emotion Classification Models', subtitle: 'Detect anger, fear, joy, sadness, surprise, and tone.' },
@@ -186,6 +214,42 @@ export function ModelManagerPage() {
             <Trash2 className="w-3.5 h-3.5" />
             Clear Cache
           </button>
+        </div>
+      </div>
+
+      {/* One-Click Recommended AI Pack */}
+      <div className="rounded-2xl border border-[#CBE0D5] dark:border-[#2D4D3D] bg-[#F2F7F4] dark:bg-[#16221C] p-5 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+        <div className="space-y-1">
+          <p className="text-xs font-semibold uppercase tracking-wider text-[#163026] dark:text-[#86D1A5]">
+            One-Click Setup · Cached Forever
+          </p>
+          <h2 className="text-base font-semibold text-[#111312] dark:text-white">
+            {packInstalled ? 'Recommended Neural Pack Installed' : 'Install Recommended AI Pack (~171 MB)'}
+          </h2>
+          <p className="text-xs text-[#3E5348] dark:text-[#BBD3C6] leading-relaxed">
+            Installs <strong>Kokoro-82M Neural TTS</strong> (~86 MB) and <strong>DistilRoBERTa Emotion</strong> (~85 MB) in one click. Add <strong>Qwen 2.5 0.5B WebLLM</strong> on WebGPU desktops for real AI rewriting and author-intent analysis.
+          </p>
+        </div>
+        <div className="flex flex-wrap gap-2 shrink-0">
+          <button
+            type="button"
+            disabled={packInstalled || isDownloadingAny}
+            onClick={() => installPack(false)}
+            className="inline-flex items-center gap-1.5 px-4 py-2.5 rounded-xl bg-[#163026] hover:bg-[#1F4234] text-white text-xs font-semibold disabled:opacity-50"
+          >
+            {isDownloadingAny ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Download className="w-3.5 h-3.5" />}
+            {packInstalled ? 'Installed' : 'Install Neural Pack'}
+          </button>
+          {hw?.webgpuSupported && !hw.isMobile && (
+            <button
+              type="button"
+              disabled={fullPackInstalled || isDownloadingAny}
+              onClick={() => installPack(true)}
+              className="inline-flex items-center gap-1.5 px-4 py-2.5 rounded-xl border border-[#163026] text-[#163026] dark:border-[#6FA98E] dark:text-[#86D1A5] text-xs font-semibold hover:bg-white/60 dark:hover:bg-[#1B2B23] disabled:opacity-50"
+            >
+              {fullPackInstalled ? 'Full Pack Ready' : 'Full AI Pack (+LLM)'}
+            </button>
+          )}
         </div>
       </div>
 

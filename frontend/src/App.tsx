@@ -126,6 +126,7 @@ function VoxTaleApp() {
             setResumeState({});
             setTab('player');
           }}
+          onOpenModels={() => setTab('models')}
         />
       )}
       {tab === 'player' && activeBookId && (

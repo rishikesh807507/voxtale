@@ -62,6 +62,7 @@ interface CreateStudioPageProps {
   initialBook?: Book | null;
   appliedProfileConfig?: GenerationConfig | null;
   onFinished: (book: Book) => void;
+  onOpenModels?: () => void;
 }
 
 const ATM_ICONS: Record<NarrationAtmosphereId, typeof Sparkles> = {
@@ -82,6 +83,7 @@ export function CreateStudioPage({
   initialBook,
   appliedProfileConfig,
   onFinished,
+  onOpenModels,
 }: CreateStudioPageProps) {
   const toast = useToast();
   const [step, setStep] = useState(initialBook ? 2 : 1);
@@ -95,6 +97,7 @@ export function CreateStudioPage({
 
   const [capabilities, setCapabilities] = useState<SystemCapabilities | null>(null);
   const [profiles, setProfiles] = useState<NarratorProfile[]>([]);
+  const [needsOnDeviceModels, setNeedsOnDeviceModels] = useState(false);
   const [advancedOpen, setAdvancedOpen] = useState(false);
   const [profileName, setProfileName] = useState('');
   const [savingProfile, setSavingProfile] = useState(false);
@@ -131,6 +134,9 @@ export function CreateStudioPage({
   useEffect(() => {
     api.capabilities().then(setCapabilities).catch(() => {});
     api.listProfiles().then((r) => setProfiles(r.profiles)).catch(() => {});
+    Promise.all([isBackendOnline(), localStore.listInstalledModels()])
+      .then(([online, recs]) => setNeedsOnDeviceModels(!online && recs.length === 0))
+      .catch(() => {});
   }, []);
 
   useEffect(() => {
@@ -1235,6 +1241,21 @@ export function CreateStudioPage({
                 Review your Narration Studio recipe, listen to a real audio preview, and start local generation.
               </p>
             </div>
+
+            {needsOnDeviceModels && onOpenModels && (
+              <div className="rounded-xl border border-[#CBE0D5] dark:border-[#2D4D3D] bg-[#F2F7F4] dark:bg-[#16221C] px-4 py-3 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                <p className="text-xs text-[#23382E] dark:text-[#CFE4D8] leading-relaxed">
+                  <strong>No on-device neural models cached yet.</strong> Install the free Recommended AI Pack once in Model Manager for real neural voices, emotion detection, and AI rewriting.
+                </p>
+                <button
+                  type="button"
+                  onClick={onOpenModels}
+                  className="px-3.5 py-2 rounded-lg bg-[#163026] hover:bg-[#1F4234] text-white text-xs font-semibold whitespace-nowrap shrink-0"
+                >
+                  Open Model Manager
+                </button>
+              </div>
+            )}
 
             {/* Summary grid */}
             <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
