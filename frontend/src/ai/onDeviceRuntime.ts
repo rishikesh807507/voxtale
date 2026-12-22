@@ -122,7 +122,13 @@ export async function probeOptionalBackend(timeoutMs = 1200): Promise<boolean> {
     const timer = setTimeout(() => ctrl.abort(), timeoutMs);
     const res = await fetch('/api/health', { signal: ctrl.signal });
     clearTimeout(timer);
-    return res.ok;
+    if (!res.ok) return false;
+    // CRITICAL: SPA hosts (Cloudflare Pages / Netlify) serve index.html with 200 OK for unknown paths.
+    // Only treat the backend as online when it actually returns VoxTale's JSON health payload.
+    const ctype = (res.headers.get('content-type') || '').toLowerCase();
+    if (!ctype.includes('application/json')) return false;
+    const data = (await res.json()) as { status?: string; service?: string };
+    return data?.status === 'ok' && data?.service === 'VoxTale API';
   } catch {
     return false;
   }

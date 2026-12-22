@@ -26,23 +26,35 @@ export async function isBackendOnline(force = false): Promise<boolean> {
 
 async function request<T>(path: string, init?: RequestInit): Promise<T> {
   const res = await fetch(`${BASE}${path}`, init);
+  const ctype = (res.headers.get('content-type') || '').toLowerCase();
   if (!res.ok) {
     let detail = `Request failed (${res.status})`;
-    try {
-      const data = await res.json();
-      if (data?.detail) detail = String(data.detail);
-    } catch {
-      // ignore JSON parse error
+    if (ctype.includes('application/json')) {
+      try {
+        const data = await res.json();
+        if (data?.detail) detail = String(data.detail);
+      } catch {
+        // ignore JSON parse error
+      }
     }
     throw new Error(detail);
+  }
+  if (!ctype.includes('application/json')) {
+    throw new Error('Optional local backend is not connected (running in Standalone Browser Mode).');
   }
   return res.json() as Promise<T>;
 }
 
 export const api = {
   health: () => request<{ status: string }>('/health'),
-  capabilities: () => request<SystemCapabilities>('/system/capabilities'),
-  demoSamples: () => request<DemoData>('/demo/samples'),
+  capabilities: async (): Promise<SystemCapabilities> => {
+    if (await isBackendOnline()) return request<SystemCapabilities>('/system/capabilities');
+    throw new Error('Standalone Browser Mode — view on-device status in Model Manager.');
+  },
+  demoSamples: async (): Promise<DemoData> => {
+    if (await isBackendOnline()) return request<DemoData>('/demo/samples');
+    throw new Error('Standalone Browser Mode — using Web Speech demo.');
+  },
 
   stats: async (): Promise<DashboardStats> => {
     if (await isBackendOnline()) {

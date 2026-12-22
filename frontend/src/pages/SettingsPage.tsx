@@ -16,13 +16,14 @@ export function SettingsPage() {
   const load = async () => {
     setLoading(true);
     try {
-      const [c, s] = await Promise.all([api.capabilities(), api.getSettings()]);
-      setCaps(c);
+      const s = await api.getSettings();
       if (typeof s.settings.llm_model === 'string') setLlmModel(s.settings.llm_model);
       if (typeof s.settings.emotion_model === 'string') setEmotionModel(s.settings.emotion_model);
       if (typeof s.settings.tts_engine === 'string') setTtsEngine(s.settings.tts_engine);
+      const c = await api.capabilities().catch(() => null);
+      setCaps(c);
     } catch (e) {
-      toast.show(e instanceof Error ? e.message : 'Could not fetch system status.', 'error');
+      toast.show(e instanceof Error ? e.message : 'Could not load settings.', 'error');
     } finally {
       setLoading(false);
     }
@@ -93,7 +94,7 @@ export function SettingsPage() {
             <StatusBadge ok={Boolean(caps?.hardware.cuda_available)} label={caps?.hardware.cuda_available ? 'CUDA GPU' : 'CPU Mode'} />
           </div>
           <p className="text-xs text-[#5C625E] dark:text-[#A1A8A3]">
-            GPU: <strong>{caps?.hardware.name || 'Detecting…'}</strong>
+            GPU: <strong>{caps ? caps.hardware.name : 'Standalone Browser Mode — open Model Manager for browser hardware'}</strong>
             {caps?.hardware.vram_total_mb ? ` (${caps.hardware.vram_total_mb} MiB VRAM)` : ''}
           </p>
           <p className="text-xs text-[#6B716D] dark:text-[#8E9690]">
