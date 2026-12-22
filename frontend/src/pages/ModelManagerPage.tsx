@@ -85,7 +85,13 @@ export function ModelManagerPage() {
   };
 
   const setPreferredModel = async (m: OnDeviceModel) => {
-    const next = { ...preferred, [m.category]: m.id };
+    // Always read latest saved map from IndexedDB to avoid stale-state overwrites during pack installs
+    const latest = await localStore.getSetting<Record<ModelCategory, string>>('preferred_models', {
+      llm: 'extractive-builtin',
+      emotion: 'lexicon-builtin',
+      tts: 'browser-speech',
+    });
+    const next = { ...latest, [m.category]: m.id };
     setPreferred(next);
     await localStore.setSetting('preferred_models', next);
     toast.show(`Preferred ${m.category.toUpperCase()} model set to ${m.name}.`, 'success');
