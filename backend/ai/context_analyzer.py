@@ -175,12 +175,16 @@ def _ollama_analyze_passage(
 ) -> dict[str, Any] | None:
     """Ask local Ollama LLM for structured scene-aware narration instructions."""
     prompt = (
-        "You are VoxTale's narration director. Analyze this passage using the surrounding context "
-        "and return ONLY valid JSON with keys: speaker (string, e.g. 'narrator' or character name), "
-        "emotion (one of: neutral, happy, sad, anger, scared, excited, surprised, sarcastic), "
-        "intensity (float 0.1-1.0), delivery (one of: whispered, dramatic, confrontational, suspenseful, "
-        "informative, calm, conversational, energetic), speed (one of: very_slow, slow, normal, fast), "
-        "emphasis (array of 0-3 short phrases), pause_before (float 0.1-1.2), context_note (max 12 words).\n"
+        "You are VoxTale's narration director. Understand the author's INTENT and subtext in this passage "
+        "using the surrounding context, and return ONLY valid JSON with keys:\n"
+        "- speaker: 'narrator' or character name\n"
+        "- emotion: neutral|happy|sad|anger|scared|excited|surprised|sarcastic\n"
+        "- intensity: float 0.1-1.0\n"
+        "- delivery: whispered|dramatic|confrontational|suspenseful|informative|calm|conversational|energetic\n"
+        "- speed: very_slow|slow|normal|fast\n"
+        "- emphasis: array of 0-3 short phrases\n"
+        "- pause_before: float 0.1-1.0\n"
+        "- context_note: concise sentence (max 15 words) explaining the author's intent and emotional tone.\n"
         f"Atmosphere: {atmosphere}\n"
         f"Known characters: {', '.join(known_characters) if known_characters else 'none yet'}\n"
         f"Previous emotion: {prev_emotion}\n"
@@ -188,7 +192,7 @@ def _ollama_analyze_passage(
         f"Passage: {text[:520]}\nJSON:"
     )
     try:
-        with httpx.Client(timeout=18.0) as client:
+        with httpx.Client(timeout=90.0) as client:
             resp = client.post(
                 f"{config.OLLAMA_BASE_URL}/api/generate",
                 json={
@@ -196,7 +200,8 @@ def _ollama_analyze_passage(
                     "prompt": prompt,
                     "stream": False,
                     "format": "json",
-                    "options": {"temperature": 0.2, "num_predict": 180},
+                    "keep_alive": "15m",
+                    "options": {"temperature": 0.15, "num_predict": 220},
                 },
             )
             if resp.status_code != 200:
@@ -308,7 +313,18 @@ def analyze_chapter_passages(
                 if llm_spd in {"very_slow", "slow", "normal", "fast", "very_fast"}:
                     speed = llm_spd
                 if isinstance(llm_out.get("emphasis"), list):
-                    emphasis = [str(e).strip() for e in llm_out["emphasis"] if str(e).strip()][:3]
+                    valid_emph = [
+                        str(e).strip()
+                        for e in llm_out["emphasis"]
+                        if str(e).strip() and len(str(e).split()) <= 4 and str(e).strip().lower() in ptext.lower()
+                    ]
+                    if valid_emph:
+                        emphasis = valid_emph[:3]
+                try:
+                    raw_int = float(llm_out.get("intensity", intensity))
+                    intensity = max(0.48 if emotion != "neutral" else 0.25, min(1.0, raw_int))
+                except Exception:
+                    pass
                 try:
                     pause_before = max(0.1, min(1.5, float(llm_out.get("pause_before", pause_before))))
                 except Exception:

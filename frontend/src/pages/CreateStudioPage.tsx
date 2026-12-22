@@ -29,6 +29,12 @@ import {
 import { api, isBackendOnline } from '../services/api';
 import { extractPdfInBrowser } from '../ai/pdfClient';
 import { localStore } from '../ai/storage';
+import {
+  releaseAllOnDeviceModels,
+  runOnDeviceEmotion,
+  runOnDeviceLlmIntent,
+  runOnDeviceLlmRewrite,
+} from '../ai/onDeviceRuntime';
 import { speakOnDevice, stopOnDeviceSpeech, WebAudioAmbience } from '../ai/ttsClient';
 import type { WorkerRequest } from '../ai/aiWorker';
 import type { AnalyzedClientPassage } from '../ai/textEngine';
@@ -333,6 +339,34 @@ export function CreateStudioPage({
           ? Math.max(0.06, Math.min(1, (config.target_duration_minutes * 160 * config.speaking_speed) / Math.max(totalWords, 1)))
           : null;
 
+      // Read user's ACTUALLY downloaded & preferred on-device AI models from IndexedDB
+      const [installedRecs, prefModels] = await Promise.all([
+        localStore.listInstalledModels(),
+        localStore.getSetting<Record<'llm' | 'emotion' | 'tts', string>>('preferred_models', {
+          llm: 'extractive-builtin',
+          emotion: 'lexicon-builtin',
+          tts: 'browser-speech',
+        }),
+      ]);
+      const installedIds = new Set(installedRecs.map((r) => r.id));
+      const activeLlmId =
+        prefModels.llm && prefModels.llm !== 'extractive-builtin' && installedIds.has(prefModels.llm)
+          ? prefModels.llm
+          : '';
+      const activeEmoId =
+        prefModels.emotion && prefModels.emotion !== 'lexicon-builtin' && installedIds.has(prefModels.emotion)
+          ? prefModels.emotion
+          : '';
+
+      let transformEngineUsed =
+        config.content_format === 'complete'
+          ? 'original_preserved'
+          : activeLlmId
+          ? `webllm:${activeLlmId}`
+          : 'extractive_fallback';
+      let contextEngineUsed = activeLlmId ? `webllm:${activeLlmId}` : 'rule_based_fallback';
+      let emotionEngineUsed = activeEmoId ? `onnx:${activeEmoId}` : 'rule_based_fallback';
+
       const worker = new Worker(new URL('../ai/aiWorker.ts', import.meta.url), { type: 'module' });
       const runChapter = (ch: Chapter) =>
         new Promise<{ transformedText: string; passages: AnalyzedClientPassage[]; elapsedMs: number }>((resolve, reject) => {
@@ -369,29 +403,95 @@ export function CreateStudioPage({
           stage: 'understanding_context',
           stage_index: Math.min(7, Math.max(2, Math.round(((i + 1) / chapters.length) * 7))),
           total_stages: 7,
-          message: `Analyzing chapter ${i + 1}/${chapters.length} in Web Worker (100% on-device): ${ch.title}`,
+          message: activeLlmId
+            ? `Running real AI model (${activeLlmId}) on chapter ${i + 1}/${chapters.length}: ${ch.title}`
+            : `Analyzing chapter ${i + 1}/${chapters.length} (fallback rules — download WebLLM/ONNX in Model Manager for real AI): ${ch.title}`,
           error: '',
           cancel_requested: 0,
           created_at: now,
           updated_at: now,
         });
+
         const res = await runChapter(ch);
-        const estDur = Math.round((res.transformedText.split(/\s+/).length / (160 * config.speaking_speed)) * 60);
+        let finalTransformed = res.transformedText;
+        let chapterTransformEng =
+          config.content_format === 'complete' ? 'original_preserved' : 'extractive_fallback';
+
+        // 1) REAL WebLLM content rewriting when a WebLLM model is downloaded
+        if (activeLlmId && config.content_format !== 'complete') {
+          const llmRewritten = await runOnDeviceLlmRewrite(
+            activeLlmId,
+            ch.raw_text,
+            ch.title,
+            config.content_format,
+            config.detail_level
+          );
+          if (llmRewritten) {
+            finalTransformed = llmRewritten;
+            chapterTransformEng = `webllm:${activeLlmId}`;
+            transformEngineUsed = chapterTransformEng;
+          }
+        }
+
+        // 2) REAL ONNX Emotion & WebLLM Intent/Context understanding
+        let prevCtx = '';
+        let llmIntentHits = 0;
+        let onnxHits = 0;
+        const enrichedPassages: AnalyzedClientPassage[] = [];
+        for (let pIdx = 0; pIdx < res.passages.length; pIdx++) {
+          const p = { ...res.passages[pIdx] };
+          if (activeEmoId && config.emotion_detection) {
+            const emoRes = await runOnDeviceEmotion(activeEmoId, p.text);
+            if (emoRes) {
+              p.emotion = emoRes.emotion;
+              p.intensity = emoRes.intensity;
+              p.emotion_engine = emoRes.engine;
+              onnxHits++;
+            }
+          }
+          if (activeLlmId && pIdx < 12) {
+            const intent = await runOnDeviceLlmIntent(
+              activeLlmId,
+              p.text,
+              prevCtx,
+              config.narration_atmosphere
+            );
+            if (intent) {
+              p.speaker = intent.speaker || p.speaker;
+              p.emotion = intent.emotion || p.emotion;
+              p.intensity = typeof intent.intensity === 'number' ? intent.intensity : p.intensity;
+              p.delivery = intent.delivery || p.delivery;
+              p.speed = intent.speed || p.speed;
+              p.pause_before = typeof intent.pause_before === 'number' ? intent.pause_before : p.pause_before;
+              p.emphasis = Array.isArray(intent.emphasis) ? intent.emphasis.slice(0, 3) : p.emphasis;
+              p.context_note = intent.context_note || p.context_note;
+              p.emotion_engine = `webllm:${activeLlmId}`;
+              llmIntentHits++;
+            }
+          }
+          prevCtx = p.text.slice(0, 220);
+          enrichedPassages.push(p);
+        }
+        if (llmIntentHits > 0) contextEngineUsed = `webllm:${activeLlmId}`;
+        if (onnxHits > 0) emotionEngineUsed = `onnx:${activeEmoId}`;
+        else if (llmIntentHits > 0) emotionEngineUsed = `webllm:${activeLlmId}`;
+
+        const estDur = Math.round((finalTransformed.split(/\s+/).length / (160 * config.speaking_speed)) * 60);
         totalDuration += estDur;
         const counts: Record<string, number> = {};
-        for (const p of res.passages) counts[p.emotion] = (counts[p.emotion] || 0) + 1;
+        for (const p of enrichedPassages) counts[p.emotion] = (counts[p.emotion] || 0) + 1;
         const dominant = Object.entries(counts).sort((a, b) => b[1] - a[1])[0]?.[0] || 'neutral';
         await localStore.saveChapter({
           ...ch,
-          transformed_text: res.transformedText,
+          transformed_text: finalTransformed,
           audio_duration: estDur,
           estimated_duration: estDur,
           status: 'ready',
-          transform_engine: 'on_device_worker',
+          transform_engine: chapterTransformEng,
           emotion_summary: {
             dominant,
             counts,
-            timeline: res.passages.map((p) => ({
+            timeline: enrichedPassages.map((p) => ({
               index: p.index,
               emotion: p.emotion,
               intensity: p.intensity,
@@ -400,7 +500,7 @@ export function CreateStudioPage({
             })),
           },
         });
-        for (const p of res.passages) {
+        for (const p of enrichedPassages) {
           const nowIso = new Date().toISOString();
           await localStore.savePassage({
             ...p,
@@ -418,6 +518,7 @@ export function CreateStudioPage({
         }
       }
       worker.terminate();
+      await releaseAllOnDeviceModels();
 
       const updatedBook: Book = {
         ...book,
@@ -429,8 +530,9 @@ export function CreateStudioPage({
         total_duration: totalDuration,
         engine_summary: {
           pdf_engine: 'pdfjs_on_device',
-          context_engine: 'web_worker_on_device',
-          emotion_engine: 'on_device_rule_engine',
+          transform_engine: transformEngineUsed,
+          context_engine: contextEngineUsed,
+          emotion_engine: emotionEngineUsed,
           tts_engine: 'browser_speech',
         },
         updated_at: new Date().toISOString(),

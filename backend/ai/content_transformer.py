@@ -189,6 +189,24 @@ def _fallback_transform(
     return text.strip()
 
 
+def _strip_llm_preamble(text: str) -> str:
+    """Remove chatty lead-ins small LLMs add so the audiobook reads pure narration."""
+    out = re.sub(r"<think>.*?</think>", "", text or "", flags=re.DOTALL).strip()
+    out = re.sub(r"[#*_`]+", "", out).strip()
+    # Drop opening lead-in line like "Here is a rewritten version...:" or "Okay, here are...:"
+    lines = out.splitlines()
+    if lines and re.match(
+        r"^(?:sure|okay|ok|certainly|here(?:'s| is| are)|below is|the following)[^.\n]{0,110}:$",
+        lines[0].strip(),
+        flags=re.IGNORECASE,
+    ):
+        out = "\n".join(lines[1:]).strip()
+    # Strip stray outer quotes if whole output is wrapped in quotes
+    if len(out) > 20 and out[0] in ('"', "“") and out[-1] in ('"', "”"):
+        out = out[1:-1].strip()
+    return out.strip()
+
+
 def _ollama_transform(
     model: str,
     text: str,
@@ -212,8 +230,8 @@ def _ollama_transform(
             f"{detail_desc}"
         ),
         "summary": (
-            f"Create a Quick Summary of the passage below for audio narration in {language}. "
-            "Focus strictly on the main ideas, arguments, and conclusions. Write flowing prose suited for listening (no markdown symbols). "
+            f"Write a genuinely SHORT Quick Summary of the passage below for audio narration in {language}. "
+            "Use strictly 3 to 5 crisp sentences covering ONLY the main ideas and conclusions. Much shorter than the original. No markdown symbols. "
             f"{detail_desc}"
         ),
         "simplified": (
@@ -240,24 +258,26 @@ def _ollama_transform(
 
     # Keep prompt within laptop-friendly context window
     source = text[:4500]
-    prompt = f"{instruction}\n\nChapter: {chapter_title}\n\nSource text:\n{source}\n\nTransformed narration text:"
+    prompt = (
+        f"{instruction}\n"
+        "IMPORTANT: Output ONLY the final spoken narration text. Do NOT say 'Here is' or 'Sure' or add any preamble or commentary.\n\n"
+        f"Chapter: {chapter_title}\n\nSource text:\n{source}\n\nSpoken narration:"
+    )
     try:
-        with httpx.Client(timeout=65.0) as client:
+        with httpx.Client(timeout=120.0) as client:
             resp = client.post(
                 f"{config.OLLAMA_BASE_URL}/api/generate",
                 json={
                     "model": model,
                     "prompt": prompt,
                     "stream": False,
-                    "options": {"temperature": 0.35, "num_predict": 900},
+                    "keep_alive": "15m",
+                    "options": {"temperature": 0.3, "num_predict": 900},
                 },
             )
             if resp.status_code != 200:
                 return None
-            out = resp.json().get("response", "").strip()
-            out = re.sub(r"<think>.*?</think>", "", out, flags=re.DOTALL).strip()
-            # Clean stray markdown artifacts that sound bad in TTS
-            out = re.sub(r"[#*_`]+", "", out).strip()
+            out = _strip_llm_preamble(resp.json().get("response", ""))
             if len(out.split()) >= 12:
                 return out
     except Exception:

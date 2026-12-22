@@ -432,6 +432,17 @@ export function PlayerPage({
         </div>
       </div>
 
+      {/* Transparent AI Engine Status Bar */}
+      {book.engine_summary && Object.keys(book.engine_summary).length > 0 && (
+        <div className="rounded-xl border border-[#E5E6E2] dark:border-[#28302B] bg-[#FAF9F6] dark:bg-[#111512] px-4 py-2.5 flex flex-wrap items-center gap-x-4 gap-y-1 text-[11px] text-[#4F5551] dark:text-[#B4BBB6]">
+          <span className="font-semibold text-[#111312] dark:text-white">Active AI Engines:</span>
+          <span>Rewrite: <strong>{book.engine_summary.transform_engine || '—'}</strong></span>
+          <span>Intent/Context: <strong>{book.engine_summary.context_engine || '—'}</strong></span>
+          <span>Emotion: <strong>{book.engine_summary.emotion_engine || '—'}</strong></span>
+          <span>Voice: <strong>{book.engine_summary.tts_engine || '—'}</strong></span>
+        </div>
+      )}
+
       {/* Main Player Card */}
       <div className="rounded-2xl border border-[#E5E6E2] dark:border-[#252B27] bg-white dark:bg-[#151916] p-5 sm:p-7 shadow-soft">
         <div className="flex flex-col sm:flex-row gap-5">
@@ -811,6 +822,11 @@ export function PlayerPage({
                       <p className="text-sm text-[#2A2F2C] dark:text-[#E2E6E3] leading-relaxed">
                         {p.transformed_text || p.text}
                       </p>
+                      {p.context_note && (
+                        <p className="mt-1.5 text-[11px] text-[#6B716D] dark:text-[#8E9690] italic">
+                          Intent: {p.context_note}
+                        </p>
+                      )}
                     </div>
                   );
                 })
