@@ -26,13 +26,20 @@ import {
   Volume2,
   Wand2,
 } from 'lucide-react';
-import { api } from '../services/api';
+import { api, isBackendOnline } from '../services/api';
+import { extractPdfInBrowser } from '../ai/pdfClient';
+import { localStore } from '../ai/storage';
+import { speakOnDevice, stopOnDeviceSpeech, WebAudioAmbience } from '../ai/ttsClient';
+import type { WorkerRequest } from '../ai/aiWorker';
+import type { AnalyzedClientPassage } from '../ai/textEngine';
 import type {
   Book,
+  Chapter,
   GenerationConfig,
   JobStatus,
   NarratorProfile,
   NarrationAtmosphereId,
+  Passage,
   SystemCapabilities,
 } from '../types';
 import {
@@ -172,21 +179,77 @@ export function CreateStudioPage({
       toast.show('Please select a valid PDF (.pdf) file.', 'error');
       return;
     }
-    if (file.size > (capabilities?.max_upload_mb || 50) * 1024 * 1024) {
-      toast.show(`File exceeds ${capabilities?.max_upload_mb || 50} MB limit.`, 'error');
-      return;
-    }
     setUploading(true);
-    setUploadPct(0);
+    setUploadPct(5);
     setUploadWarnings([]);
     try {
-      const res = await api.uploadPdf(file, setUploadPct);
-      setBook(res.book);
-      setPdfExcerpt(res.preview_excerpt);
-      setUploadWarnings(res.warnings || []);
-      toast.show(`Uploaded "${res.book.title}" (${res.book.chapter_count ?? 1} chapters).`, 'success');
+      const online = await isBackendOnline();
+      if (online) {
+        if (file.size > (capabilities?.max_upload_mb || 200) * 1024 * 1024) {
+          toast.show(`File exceeds ${capabilities?.max_upload_mb || 200} MB limit.`, 'error');
+          return;
+        }
+        const res = await api.uploadPdf(file, setUploadPct);
+        setBook(res.book);
+        setPdfExcerpt(res.preview_excerpt);
+        setUploadWarnings(res.warnings || []);
+        toast.show(`Uploaded "${res.book.title}" (${res.book.chapter_count ?? 1} chapters).`, 'success');
+      } else {
+        // 100% On-Device PDF.js extraction — never leaves the user's browser!
+        const extracted = await extractPdfInBrowser(file, {
+          onProgress: (p, total) => setUploadPct(Math.round((p / Math.max(total, 1)) * 100)),
+        });
+        const bid = `local_${Date.now()}`;
+        const now = new Date().toISOString();
+        const chapters: Chapter[] = extracted.chapters.map((c) => ({
+          id: `${bid}_ch_${c.index}`,
+          book_id: bid,
+          chapter_index: c.index,
+          title: c.title,
+          raw_text: c.text,
+          transformed_text: c.text,
+          word_count: c.wordCount,
+          estimated_duration: Math.round((c.wordCount / 160) * 60),
+          audio_path: '',
+          audio_duration: 0,
+          status: 'pending',
+          emotion_summary: {},
+          transform_engine: 'on_device_pdfjs',
+        }));
+        const localBook: Book = {
+          id: bid,
+          title: extracted.title,
+          author: extracted.author,
+          filename: file.name,
+          file_size: file.size,
+          page_count: extracted.pageCount,
+          word_count: extracted.wordCount,
+          cover_bg: '#163026',
+          cover_fg: '#E9F0EC',
+          status: 'uploaded',
+          content_format: config.content_format,
+          detail_level: config.detail_level,
+          narration_atmosphere: config.narration_atmosphere,
+          config,
+          metadata: {},
+          engine_summary: { pdf_engine: 'pdfjs_on_device' },
+          total_duration: 0,
+          audio_path: '',
+          ocr_used: false,
+          error_message: '',
+          created_at: now,
+          updated_at: now,
+          chapter_count: chapters.length,
+          chapters,
+        };
+        await localStore.saveBook(localBook);
+        for (const ch of chapters) await localStore.saveChapter(ch);
+        setBook(localBook);
+        setPdfExcerpt(extracted.fullText.slice(0, 900));
+        toast.show(`Extracted "${extracted.title}" on-device (${chapters.length} chapters, 0 bytes uploaded).`, 'success');
+      }
     } catch (e) {
-      toast.show(e instanceof Error ? e.message : 'PDF upload failed.', 'error');
+      toast.show(e instanceof Error ? e.message : 'PDF extraction failed.', 'error');
     } finally {
       setUploading(false);
     }
@@ -197,10 +260,27 @@ export function CreateStudioPage({
     setPreviewLoading(true);
     setPreviewPlaying(false);
     try {
-      const res = await api.previewAudio(book.id, config);
-      setPreviewUrl(res.audio_url);
-      setPreviewMeta(res);
-      toast.show('Audio preview generated.', 'success');
+      if (await isBackendOnline()) {
+        const res = await api.previewAudio(book.id, config);
+        setPreviewUrl(res.audio_url);
+        setPreviewMeta(res);
+        toast.show('Audio preview generated.', 'success');
+      } else {
+        stopOnDeviceSpeech();
+        const snippet = (book.chapters?.[0]?.raw_text || '').split(/\s+/).slice(0, 45).join(' ');
+        const amb = new WebAudioAmbience();
+        if (config.background_ambience) amb.start(config.narration_atmosphere, 0.035);
+        speakOnDevice({
+          text: snippet || 'VoxTale on-device preview ready.',
+          atmosphere: config.narration_atmosphere,
+          emotion: 'neutral',
+          intensity: config.emotional_intensity,
+          speed: config.speaking_speed,
+          onEnd: () => amb.stop(),
+          onError: () => amb.stop(),
+        });
+        toast.show('Playing instant on-device browser preview.', 'info');
+      }
     } catch (e) {
       toast.show(e instanceof Error ? e.message : 'Preview generation failed.', 'error');
     } finally {
@@ -225,21 +305,154 @@ export function CreateStudioPage({
     if (!book) return;
     try {
       setGenerating(true);
+      const online = await isBackendOnline();
+      if (online) {
+        setJob({
+          id: 'pending',
+          book_id: book.id,
+          job_type: 'generate_book',
+          status: 'queued',
+          stage: 'queued',
+          stage_index: 0,
+          total_stages: 7,
+          message: 'Starting local AI narration pipeline...',
+          error: '',
+          cancel_requested: 0,
+          created_at: new Date().toISOString(),
+          updated_at: new Date().toISOString(),
+        });
+        await api.startGeneration(book.id, config);
+        return;
+      }
+
+      // 100% On-Device Web Worker pipeline (zero server upload!)
+      const chapters = await localStore.listChapters(book.id);
+      const totalWords = chapters.reduce((a, c) => a + c.word_count, 0);
+      const ratioOverride =
+        config.target_duration_minutes && config.content_format !== 'complete'
+          ? Math.max(0.06, Math.min(1, (config.target_duration_minutes * 160 * config.speaking_speed) / Math.max(totalWords, 1)))
+          : null;
+
+      const worker = new Worker(new URL('../ai/aiWorker.ts', import.meta.url), { type: 'module' });
+      const runChapter = (ch: Chapter) =>
+        new Promise<{ transformedText: string; passages: AnalyzedClientPassage[]; elapsedMs: number }>((resolve, reject) => {
+          const id = ch.id;
+          const onMsg = (ev: MessageEvent) => {
+            if (ev.data?.id !== id) return;
+            worker.removeEventListener('message', onMsg);
+            resolve(ev.data);
+          };
+          worker.addEventListener('message', onMsg);
+          worker.addEventListener('error', (err) => reject(err), { once: true });
+          const req: WorkerRequest = {
+            id,
+            type: 'analyze_chapter',
+            chapterTitle: ch.title,
+            rawText: ch.raw_text,
+            contentFormat: config.content_format,
+            detailLevel: config.detail_level,
+            atmosphere: config.narration_atmosphere,
+            ratioOverride,
+          };
+          worker.postMessage(req);
+        });
+
+      let totalDuration = 0;
+      const now = new Date().toISOString();
+      for (let i = 0; i < chapters.length; i++) {
+        const ch = chapters[i];
+        setJob({
+          id: 'worker_job',
+          book_id: book.id,
+          job_type: 'on_device',
+          status: 'running',
+          stage: 'understanding_context',
+          stage_index: Math.min(7, Math.max(2, Math.round(((i + 1) / chapters.length) * 7))),
+          total_stages: 7,
+          message: `Analyzing chapter ${i + 1}/${chapters.length} in Web Worker (100% on-device): ${ch.title}`,
+          error: '',
+          cancel_requested: 0,
+          created_at: now,
+          updated_at: now,
+        });
+        const res = await runChapter(ch);
+        const estDur = Math.round((res.transformedText.split(/\s+/).length / (160 * config.speaking_speed)) * 60);
+        totalDuration += estDur;
+        const counts: Record<string, number> = {};
+        for (const p of res.passages) counts[p.emotion] = (counts[p.emotion] || 0) + 1;
+        const dominant = Object.entries(counts).sort((a, b) => b[1] - a[1])[0]?.[0] || 'neutral';
+        await localStore.saveChapter({
+          ...ch,
+          transformed_text: res.transformedText,
+          audio_duration: estDur,
+          estimated_duration: estDur,
+          status: 'ready',
+          transform_engine: 'on_device_worker',
+          emotion_summary: {
+            dominant,
+            counts,
+            timeline: res.passages.map((p) => ({
+              index: p.index,
+              emotion: p.emotion,
+              intensity: p.intensity,
+              speaker: p.speaker,
+              delivery: p.delivery,
+            })),
+          },
+        });
+        for (const p of res.passages) {
+          const nowIso = new Date().toISOString();
+          await localStore.savePassage({
+            ...p,
+            id: `${ch.id}_p_${p.index}`,
+            chapter_id: ch.id,
+            book_id: book.id,
+            passage_index: p.index,
+            transformed_text: p.text,
+            audio_path: '',
+            start_time: 0,
+            end_time: 0,
+            created_at: nowIso,
+            updated_at: nowIso,
+          } as Passage);
+        }
+      }
+      worker.terminate();
+
+      const updatedBook: Book = {
+        ...book,
+        status: 'ready',
+        content_format: config.content_format,
+        detail_level: config.detail_level,
+        narration_atmosphere: config.narration_atmosphere,
+        config,
+        total_duration: totalDuration,
+        engine_summary: {
+          pdf_engine: 'pdfjs_on_device',
+          context_engine: 'web_worker_on_device',
+          emotion_engine: 'on_device_rule_engine',
+          tts_engine: 'browser_speech',
+        },
+        updated_at: new Date().toISOString(),
+      };
+      await localStore.saveBook(updatedBook);
+      setBook(updatedBook);
+      setGenerating(false);
       setJob({
-        id: 'pending',
+        id: 'worker_job',
         book_id: book.id,
-        job_type: 'generate_book',
-        status: 'queued',
-        stage: 'queued',
-        stage_index: 0,
+        job_type: 'on_device',
+        status: 'completed',
+        stage: 'completed',
+        stage_index: 7,
         total_stages: 7,
-        message: 'Starting local AI narration pipeline...',
+        message: `All ${chapters.length} chapter(s) prepared on-device (${Math.round(totalDuration / 60)} min est.) — ready to listen!`,
         error: '',
         cancel_requested: 0,
-        created_at: new Date().toISOString(),
+        created_at: now,
         updated_at: new Date().toISOString(),
       });
-      await api.startGeneration(book.id, config);
+      toast.show('Audiobook prepared 100% on your device!', 'success');
     } catch (e) {
       setGenerating(false);
       toast.show(e instanceof Error ? e.message : 'Could not start generation.', 'error');

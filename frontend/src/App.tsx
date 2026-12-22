@@ -15,6 +15,7 @@ import { PlayerPage } from './pages/PlayerPage';
 import { HistoryPage } from './pages/HistoryPage';
 import { ProfilesPage } from './pages/ProfilesPage';
 import { SettingsPage } from './pages/SettingsPage';
+import { ModelManagerPage } from './pages/ModelManagerPage';
 import type { Book, GenerationConfig } from './types';
 
 function VoxTaleApp() {
@@ -157,6 +158,7 @@ function VoxTaleApp() {
           }}
         />
       )}
+      {tab === 'models' && <ModelManagerPage />}
       {tab === 'settings' && <SettingsPage />}
     </DashboardLayout>
   );

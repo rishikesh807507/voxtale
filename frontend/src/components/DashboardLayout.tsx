@@ -3,6 +3,7 @@ import {
   ArrowLeft,
   BookOpen,
   Clock,
+  Cpu,
   LayoutDashboard,
   Menu,
   Moon,
@@ -14,7 +15,7 @@ import {
 } from 'lucide-react';
 import { BrandMark } from './BrandMark';
 
-export type AppTab = 'dashboard' | 'create' | 'library' | 'history' | 'profiles' | 'settings' | 'player';
+export type AppTab = 'dashboard' | 'create' | 'library' | 'models' | 'history' | 'profiles' | 'settings' | 'player';
 
 interface DashboardLayoutProps {
   activeTab: AppTab;
@@ -29,6 +30,7 @@ const NAV_ITEMS: Array<{ id: Exclude<AppTab, 'player'>; label: string; icon: typ
   { id: 'dashboard', label: 'Dashboard', icon: LayoutDashboard },
   { id: 'create', label: 'Create Audiobook', icon: PlusCircle },
   { id: 'library', label: 'My Library', icon: BookOpen },
+  { id: 'models', label: 'Model Manager', icon: Cpu },
   { id: 'history', label: 'Listening History', icon: Clock },
   { id: 'profiles', label: 'Narrator Profiles', icon: Sliders },
   { id: 'settings', label: 'Settings & Models', icon: Settings },

@@ -1,7 +1,8 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { Loader2, Pause, Play, Volume2 } from 'lucide-react';
 import { api } from '../services/api';
-import type { DemoData } from '../types';
+import { speakOnDevice, stopOnDeviceSpeech, WebAudioAmbience } from '../ai/ttsClient';
+import type { DemoData, NarrationAtmosphereId } from '../types';
 import { EMOTION_STYLES } from '../utils/constants';
 import { formatDuration, speakerLabel } from '../utils/format';
 
@@ -10,8 +11,44 @@ const BAR_HEIGHTS = [
   74, 46, 86, 62, 44, 78, 52, 32, 68, 84, 56, 38, 60, 76, 48, 30,
 ];
 
+const STATIC_DEMO_DATA: DemoData = {
+  title: 'The Lantern Keeper',
+  author: 'VoxTale On-Device Sample',
+  excerpt: [
+    {
+      speaker: 'narrator',
+      text: 'Rain battered the lighthouse glass as Elena gripped the brass lantern.',
+      emotion: 'scared',
+      intensity: 0.78,
+      delivery: 'suspenseful',
+    },
+    {
+      speaker: 'character_elena',
+      text: '"Did you hear that? Someone unlocked the cellar door!"',
+      emotion: 'surprised',
+      intensity: 0.9,
+      delivery: 'whispered',
+    },
+    {
+      speaker: 'character_marcus',
+      text: '"You betrayed me, Elena! You promised that ledger was destroyed!"',
+      emotion: 'anger',
+      intensity: 0.92,
+      delivery: 'confrontational',
+    },
+  ],
+  styles: [
+    { id: 'cinematic', label: 'Cinematic', description: 'Warm dramatic pacing with subtle Web Audio ambience.', background_ambience: true, audio_url: '', cached: false },
+    { id: 'horror', label: 'Horror & Suspense', description: 'Tense cadence with dark atmospheric drone.', background_ambience: true, audio_url: '', cached: false },
+    { id: 'fantasy', label: 'Fantasy & Adventure', description: 'Expressive storytelling with gentle ethereal pad.', background_ambience: true, audio_url: '', cached: false },
+    { id: 'calm', label: 'Calm & Relaxing', description: 'Slower, soothing delivery over a soft breeze.', background_ambience: true, audio_url: '', cached: false },
+    { id: 'educational', label: 'Educational', description: 'Crisp, clear articulation with zero background audio.', background_ambience: false, audio_url: '', cached: false },
+  ],
+};
+
 export function InteractiveDemo() {
   const [demo, setDemo] = useState<DemoData | null>(null);
+  const [useBrowserTts, setUseBrowserTts] = useState(false);
   const [styleId, setStyleId] = useState('cinematic');
   const [playing, setPlaying] = useState(false);
   const [loadingAudio, setLoadingAudio] = useState(false);
@@ -19,12 +56,26 @@ export function InteractiveDemo() {
   const [currentTime, setCurrentTime] = useState(0);
   const [duration, setDuration] = useState(0);
   const audioRef = useRef<HTMLAudioElement | null>(null);
+  const ambienceRef = useRef<WebAudioAmbience | null>(null);
+  const lineTimerRef = useRef<number | null>(null);
 
   useEffect(() => {
+    ambienceRef.current = new WebAudioAmbience();
     api
       .demoSamples()
-      .then((d) => setDemo(d))
-      .catch(() => setAudioError('Start the local VoxTale backend to play synthesized audio samples.'));
+      .then((d) => {
+        setDemo(d);
+        setUseBrowserTts(false);
+      })
+      .catch(() => {
+        setDemo(STATIC_DEMO_DATA);
+        setUseBrowserTts(true);
+      });
+    return () => {
+      stopOnDeviceSpeech();
+      ambienceRef.current?.stop();
+      if (lineTimerRef.current) window.clearInterval(lineTimerRef.current);
+    };
   }, []);
 
   const activeStyle = useMemo(
@@ -43,6 +94,12 @@ export function InteractiveDemo() {
   const emoStyle = EMOTION_STYLES[activeLine?.emotion || 'scared'] || EMOTION_STYLES.neutral;
 
   const stopAndSwitch = (nextStyleId: string) => {
+    stopOnDeviceSpeech();
+    ambienceRef.current?.stop();
+    if (lineTimerRef.current) {
+      window.clearInterval(lineTimerRef.current);
+      lineTimerRef.current = null;
+    }
     if (audioRef.current) {
       audioRef.current.pause();
       audioRef.current.currentTime = 0;
@@ -54,15 +111,64 @@ export function InteractiveDemo() {
     setStyleId(nextStyleId);
   };
 
+  const playBrowserSequence = () => {
+    if (!demo) return;
+    stopOnDeviceSpeech();
+    if (activeStyle?.background_ambience) {
+      ambienceRef.current?.start(styleId as NarrationAtmosphereId, 0.035);
+    }
+    setPlaying(true);
+    setDuration(15);
+    setCurrentTime(0);
+    const startMs = Date.now();
+    lineTimerRef.current = window.setInterval(() => {
+      setCurrentTime(Math.min(15, (Date.now() - startMs) / 1000));
+    }, 200);
+
+    let idx = 0;
+    const speakNext = () => {
+      if (idx >= demo.excerpt.length) {
+        setPlaying(false);
+        ambienceRef.current?.stop();
+        if (lineTimerRef.current) window.clearInterval(lineTimerRef.current);
+        setCurrentTime(0);
+        return;
+      }
+      const line = demo.excerpt[idx++];
+      speakOnDevice({
+        text: line.text,
+        atmosphere: styleId as NarrationAtmosphereId,
+        emotion: line.emotion,
+        intensity: line.intensity,
+        speed: 1.02,
+        onEnd: speakNext,
+        onError: () => {
+          setPlaying(false);
+          ambienceRef.current?.stop();
+          if (lineTimerRef.current) window.clearInterval(lineTimerRef.current);
+        },
+      });
+    };
+    speakNext();
+  };
+
   const togglePlay = async () => {
     const audio = audioRef.current;
-    if (!audio || !activeStyle) return;
+    if (!activeStyle) return;
     setAudioError('');
     if (playing) {
-      audio.pause();
+      stopOnDeviceSpeech();
+      ambienceRef.current?.stop();
+      if (lineTimerRef.current) window.clearInterval(lineTimerRef.current);
+      audio?.pause();
       setPlaying(false);
       return;
     }
+    if (useBrowserTts || !activeStyle.audio_url) {
+      playBrowserSequence();
+      return;
+    }
+    if (!audio) return;
     try {
       setLoadingAudio(true);
       if (audio.src !== new URL(activeStyle.audio_url, window.location.origin).href) {
@@ -71,8 +177,8 @@ export function InteractiveDemo() {
       await audio.play();
       setPlaying(true);
     } catch {
-      setAudioError('Could not load demo audio. Ensure the FastAPI backend and local TTS voices are running.');
-      setPlaying(false);
+      setUseBrowserTts(true);
+      playBrowserSequence();
     } finally {
       setLoadingAudio(false);
     }

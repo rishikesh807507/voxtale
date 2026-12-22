@@ -21,6 +21,7 @@ import {
   X,
 } from 'lucide-react';
 import { api } from '../services/api';
+import { speakOnDevice, stopOnDeviceSpeech, WebAudioAmbience } from '../ai/ttsClient';
 import type { Book, Bookmark, Chapter, CharacterItem, Passage, SystemCapabilities } from '../types';
 import { ATMOSPHERE_OPTIONS, CONTENT_FORMAT_OPTIONS, EMOTION_STYLES } from '../utils/constants';
 import { formatDuration, speakerLabel } from '../utils/format';
@@ -173,7 +174,65 @@ export function PlayerPage({
       .catch(() => {});
   };
 
+  const isOnDeviceBook = book?.engine_summary?.tts_engine === 'browser_speech';
+  const ambienceRef = useRef<WebAudioAmbience | null>(null);
+  const [onDeviceActiveIdx, setOnDeviceActiveIdx] = useState(-1);
+
+  useEffect(() => {
+    ambienceRef.current = new WebAudioAmbience();
+    return () => {
+      stopOnDeviceSpeech();
+      ambienceRef.current?.stop();
+    };
+  }, []);
+
+  const playOnDeviceFrom = (startIdx = 0) => {
+    if (!book || !passages.length) return;
+    stopOnDeviceSpeech();
+    if (book.config?.background_ambience) {
+      ambienceRef.current?.start(book.narration_atmosphere, 0.035);
+    }
+    setPlaying(true);
+    let idx = Math.max(0, startIdx);
+    const next = () => {
+      if (idx >= passages.length) {
+        setPlaying(false);
+        setOnDeviceActiveIdx(-1);
+        ambienceRef.current?.stop();
+        return;
+      }
+      const p = passages[idx];
+      setOnDeviceActiveIdx(idx);
+      idx++;
+      speakOnDevice({
+        text: p.transformed_text || p.text,
+        atmosphere: book.narration_atmosphere,
+        emotion: p.emotion,
+        intensity: p.intensity,
+        speed: speed * (book.config?.speaking_speed || 1),
+        pitchOffset: p.pitch_shift,
+        volume: muted ? 0 : volume,
+        onEnd: next,
+        onError: () => {
+          setPlaying(false);
+          ambienceRef.current?.stop();
+        },
+      });
+    };
+    next();
+  };
+
   const togglePlay = () => {
+    if (isOnDeviceBook) {
+      if (playing) {
+        stopOnDeviceSpeech();
+        ambienceRef.current?.stop();
+        setPlaying(false);
+      } else {
+        playOnDeviceFrom(onDeviceActiveIdx >= 0 ? onDeviceActiveIdx : 0);
+      }
+      return;
+    }
     const a = audioRef.current;
     if (!a || !activeChapter || activeChapter.status !== 'ready') return;
     if (playing) {
@@ -333,9 +392,10 @@ export function PlayerPage({
 
   const chapters = book.chapters || [];
   const audioSrc =
-    activeChapter?.status === 'ready'
+    !isOnDeviceBook && activeChapter?.status === 'ready'
       ? `/api/books/${book.id}/chapters/${activeChapter.id}/audio?v=${audioVersion}`
       : '';
+  const canPlay = isOnDeviceBook ? passages.length > 0 : Boolean(audioSrc);
   const fmtLabel = CONTENT_FORMAT_OPTIONS.find((f) => f.id === book.content_format)?.label || book.content_format;
   const atmLabel = ATMOSPHERE_OPTIONS.find((a) => a.id === book.narration_atmosphere)?.label || book.narration_atmosphere;
   const timeline = activeChapter?.emotion_summary?.timeline || [];
@@ -450,7 +510,7 @@ export function PlayerPage({
                 <button
                   type="button"
                   onClick={togglePlay}
-                  disabled={!audioSrc}
+                  disabled={!canPlay}
                   className="w-12 h-12 rounded-full bg-[#163026] hover:bg-[#1F4234] dark:bg-[#2A5946] text-white flex items-center justify-center shadow-soft disabled:opacity-40"
                   aria-label={playing ? 'Pause' : 'Play'}
                 >
@@ -714,7 +774,7 @@ export function PlayerPage({
                 </p>
               ) : (
                 passages.map((p, idx) => {
-                  const isActive = idx === activePassageIdx;
+                  const isActive = isOnDeviceBook ? idx === onDeviceActiveIdx : idx === activePassageIdx;
                   const emo = EMOTION_STYLES[p.emotion] || EMOTION_STYLES.neutral;
                   return (
                     <div
