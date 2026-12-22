@@ -39,6 +39,7 @@ import {
   analyzeWithWorkersAi,
   isWorkersAiOnline,
   rewriteWithWorkersAi,
+  synthesizeWithWorkersAiMelo,
 } from '../ai/cloudAi';
 import { speakOnDevice, stopOnDeviceSpeech, WebAudioAmbience } from '../ai/ttsClient';
 import type { WorkerRequest } from '../ai/aiWorker';
@@ -284,7 +285,23 @@ export function CreateStudioPage({
         toast.show('Audio preview generated.', 'success');
       } else {
         stopOnDeviceSpeech();
-        const snippet = (book.chapters?.[0]?.raw_text || '').split(/\s+/).slice(0, 45).join(' ');
+        const snippet = (book.chapters?.[0]?.raw_text || '').split(/\s+/).slice(0, 48).join(' ');
+        if (await isWorkersAiOnline()) {
+          const url = await synthesizeWithWorkersAiMelo(snippet, config.narration_atmosphere);
+          if (url) {
+            setPreviewUrl(url);
+            setPreviewMeta({
+              duration: Math.max(4, Math.round(snippet.split(/\s+/).length / 2.6)),
+              preview_text: snippet,
+              transform_engine: config.content_format === 'complete' ? 'original_preserved' : 'cf-ai:llama-3.1-8b-instruct-fp8-fast',
+              emotion_engine: 'cf-ai:llama-3.1-8b-instruct-fp8-fast',
+              tts_engine: 'cf-ai:@cf/deepgram/aura-1',
+              detected_emotions: ['natural'],
+            });
+            toast.show('Cloud neural preview ready — click Play!', 'success');
+            return;
+          }
+        }
         const amb = new WebAudioAmbience();
         if (config.background_ambience) amb.start(config.narration_atmosphere, 0.035);
         speakOnDevice({
@@ -478,14 +495,43 @@ export function CreateStudioPage({
             ? (await runChapter({ ...ch, raw_text: finalTransformed })).passages
             : res.passages;
 
-        // 2) REAL ONNX Emotion & WebLLM / Cloudflare Workers AI Intent/Context understanding
+        // 2) REAL ONNX Emotion & WebLLM / PARALLEL Cloudflare Workers AI Intent/Context understanding
         let prevCtx = '';
         let llmIntentHits = 0;
         let cfIntentHits = 0;
         let onnxHits = 0;
-        const enrichedPassages: AnalyzedClientPassage[] = [];
-        for (let pIdx = 0; pIdx < passagesToAnalyze.length; pIdx++) {
-          const p = { ...passagesToAnalyze[pIdx] };
+        const enrichedPassages: AnalyzedClientPassage[] = passagesToAnalyze.map((x) => ({ ...x }));
+
+        // Parallelize Workers AI intent calls (up to 6 key passages per chapter = ~1.5s total instead of 30s!)
+        if (!activeLlmId && cloudAiReady && config.emotion_detection) {
+          const targets = enrichedPassages.slice(0, 6);
+          const cfResults = await Promise.all(
+            targets.map((p, idx) =>
+              analyzeWithWorkersAi(
+                p.text,
+                idx > 0 ? targets[idx - 1].text.slice(0, 200) : '',
+                config.narration_atmosphere
+              )
+            )
+          );
+          cfResults.forEach((cfIntent, idx) => {
+            if (!cfIntent) return;
+            const p = enrichedPassages[idx];
+            p.speaker = cfIntent.speaker || p.speaker;
+            p.emotion = cfIntent.emotion || p.emotion;
+            p.intensity = cfIntent.intensity;
+            p.delivery = cfIntent.delivery || p.delivery;
+            p.speed = cfIntent.speed || p.speed;
+            p.pause_before = cfIntent.pause_before;
+            p.emphasis = cfIntent.emphasis;
+            p.context_note = cfIntent.context_note || p.context_note;
+            p.emotion_engine = cfIntent.engine;
+            cfIntentHits++;
+          });
+        }
+
+        for (let pIdx = 0; pIdx < enrichedPassages.length; pIdx++) {
+          const p = enrichedPassages[pIdx];
           if (activeEmoId && config.emotion_detection) {
             const emoRes = await runOnDeviceEmotion(activeEmoId, p.text);
             if (emoRes) {
@@ -514,27 +560,8 @@ export function CreateStudioPage({
               p.emotion_engine = `webllm:${activeLlmId}`;
               llmIntentHits++;
             }
-          } else if (cloudAiReady && pIdx < 14) {
-            const cfIntent = await analyzeWithWorkersAi(
-              p.text,
-              prevCtx,
-              config.narration_atmosphere
-            );
-            if (cfIntent) {
-              p.speaker = cfIntent.speaker || p.speaker;
-              p.emotion = cfIntent.emotion || p.emotion;
-              p.intensity = cfIntent.intensity;
-              p.delivery = cfIntent.delivery || p.delivery;
-              p.speed = cfIntent.speed || p.speed;
-              p.pause_before = cfIntent.pause_before;
-              p.emphasis = cfIntent.emphasis;
-              p.context_note = cfIntent.context_note || p.context_note;
-              p.emotion_engine = cfIntent.engine;
-              cfIntentHits++;
-            }
           }
           prevCtx = p.text.slice(0, 220);
-          enrichedPassages.push(p);
         }
         if (llmIntentHits > 0) contextEngineUsed = `webllm:${activeLlmId}`;
         else if (cfIntentHits > 0) contextEngineUsed = 'cf-ai:@cf/meta/llama-3.1-8b-instruct-fp8-fast';

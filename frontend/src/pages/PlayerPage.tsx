@@ -23,7 +23,12 @@ import {
 import { api } from '../services/api';
 import { speakOnDevice, stopOnDeviceSpeech, WebAudioAmbience } from '../ai/ttsClient';
 import { synthesizeWithKokoro } from '../ai/onDeviceRuntime';
-import { isWorkersAiOnline, synthesizeWithWorkersAiMelo } from '../ai/cloudAi';
+import {
+  chunkForTts,
+  generateMp3BlobCloud,
+  isWorkersAiOnline,
+  synthesizeWorkersAiBlob,
+} from '../ai/cloudAi';
 import { localStore } from '../ai/storage';
 import type { Book, Bookmark, Chapter, CharacterItem, Passage, SystemCapabilities } from '../types';
 import { ATMOSPHERE_OPTIONS, CONTENT_FORMAT_OPTIONS, EMOTION_STYLES } from '../utils/constants';
@@ -126,11 +131,17 @@ export function PlayerPage({
     if (audioRef.current) {
       audioRef.current.playbackRate = speed;
     }
+    if (cloudAudioElRef.current) {
+      cloudAudioElRef.current.playbackRate = speed;
+    }
   }, [speed, activeChapter?.id]);
 
   useEffect(() => {
     if (audioRef.current) {
       audioRef.current.volume = muted ? 0 : volume;
+    }
+    if (cloudAudioElRef.current) {
+      cloudAudioElRef.current.volume = muted ? 0 : volume;
     }
   }, [volume, muted]);
 
@@ -145,6 +156,7 @@ export function PlayerPage({
       setSleepRemainingSec((prev) => {
         if (prev <= 1) {
           audioRef.current?.pause();
+          stopAllOnDevice();
           setPlaying(false);
           setSleepMinutes(0);
           toast.show('Sleep timer paused playback.', 'info');
@@ -181,33 +193,174 @@ export function PlayerPage({
     book?.engine_summary?.tts_engine === 'browser_speech' ||
     Boolean(book?.engine_summary?.tts_engine?.startsWith('cf-ai:'));
   const ambienceRef = useRef<WebAudioAmbience | null>(null);
+  const cloudAudioElRef = useRef<HTMLAudioElement | null>(null);
+  const cloudAudioCacheRef = useRef<Map<string, string>>(new Map());
+  const cloudPrefetchRef = useRef<Map<string, Promise<string | null>>>(new Map());
+  const playbackSessionRef = useRef(0);
   const [onDeviceActiveIdx, setOnDeviceActiveIdx] = useState(-1);
+  const [bufferingAudio, setBufferingAudio] = useState(false);
+  const [downloadingMp3, setDownloadingMp3] = useState<string | null>(null);
+  const [downloadProgress, setDownloadProgress] = useState('');
+
+  const stopAllOnDevice = () => {
+    playbackSessionRef.current += 1;
+    stopOnDeviceSpeech();
+    if (cloudAudioElRef.current) {
+      cloudAudioElRef.current.onended = null;
+      cloudAudioElRef.current.onerror = null;
+      cloudAudioElRef.current.pause();
+      cloudAudioElRef.current = null;
+    }
+    ambienceRef.current?.stop();
+    setBufferingAudio(false);
+  };
 
   useEffect(() => {
     ambienceRef.current = new WebAudioAmbience();
     return () => {
-      stopOnDeviceSpeech();
-      ambienceRef.current?.stop();
+      stopAllOnDevice();
+      cloudAudioCacheRef.current.forEach((url) => URL.revokeObjectURL(url));
+      cloudAudioCacheRef.current.clear();
+      cloudPrefetchRef.current.clear();
     };
   }, []);
 
+  const getCloudPassageUrl = (p: Passage, atmosphere: string): Promise<string | null> => {
+    const cacheKey = `${p.id}:${atmosphere}`;
+    const cached = cloudAudioCacheRef.current.get(cacheKey);
+    if (cached) return Promise.resolve(cached);
+    const inflight = cloudPrefetchRef.current.get(cacheKey);
+    if (inflight) return inflight;
+
+    const text = p.transformed_text || p.text;
+    const chunks = chunkForTts(text, 820);
+    if (!chunks.length) return Promise.resolve(null);
+
+    const promise = (async () => {
+      try {
+        let blob: Blob | null = null;
+        if (chunks.length === 1) {
+          blob = await synthesizeWorkersAiBlob(chunks[0], atmosphere);
+        } else {
+          blob = await generateMp3BlobCloud([text], atmosphere);
+        }
+        if (!blob) return null;
+        const url = URL.createObjectURL(blob);
+        cloudAudioCacheRef.current.set(cacheKey, url);
+        return url;
+      } catch {
+        return null;
+      } finally {
+        cloudPrefetchRef.current.delete(cacheKey);
+      }
+    })();
+
+    cloudPrefetchRef.current.set(cacheKey, promise);
+    return promise;
+  };
+
+  const triggerBlobDownload = (blob: Blob, filename: string) => {
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = filename;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 10000);
+  };
+
+  const sanitizeFileName = (s: string) =>
+    s.toLowerCase().replace(/[^a-z0-9]+/g, '_').replace(/^_+|_+$/g, '').slice(0, 60) || 'voxtale_audio';
+
+  const handleDownloadChapterMp3 = async (ch: Chapter) => {
+    if (!book) return;
+    setDownloadingMp3(ch.id);
+    setDownloadProgress('Preparing...');
+    try {
+      const res = await api.chapterPassages(book.id, ch.id);
+      const texts = (res.passages || []).map((p) => p.transformed_text || p.text).filter(Boolean);
+      if (!texts.length && (ch.transformed_text || ch.raw_text)) {
+        texts.push(ch.transformed_text || ch.raw_text);
+      }
+      const mp3 = await generateMp3BlobCloud(
+        texts,
+        book.narration_atmosphere,
+        (done, total) => setDownloadProgress(`${done}/${total}`)
+      );
+      if (!mp3) {
+        toast.show(
+          'Could not generate cloud MP3 (daily free Workers AI quota may be reached). Install Kokoro-82M in Model Manager or run the local backend for unlimited MP3s.',
+          'error'
+        );
+        return;
+      }
+      triggerBlobDownload(mp3, `${sanitizeFileName(book.title)}_${sanitizeFileName(ch.title)}.mp3`);
+      toast.show(`Downloaded ${ch.title} MP3 (${(mp3.size / 1024).toFixed(0)} KB).`, 'success');
+    } catch (e) {
+      toast.show(e instanceof Error ? e.message : 'MP3 download failed.', 'error');
+    } finally {
+      setDownloadingMp3(null);
+      setDownloadProgress('');
+    }
+  };
+
+  const handleDownloadBookMp3 = async () => {
+    if (!book || !book.chapters?.length) return;
+    setDownloadingMp3('full_book');
+    setDownloadProgress('Preparing...');
+    try {
+      const texts: string[] = [];
+      for (const ch of book.chapters) {
+        const res = await api.chapterPassages(book.id, ch.id);
+        const chTexts = (res.passages || []).map((p) => p.transformed_text || p.text).filter(Boolean);
+        if (chTexts.length) texts.push(...chTexts);
+        else if (ch.transformed_text || ch.raw_text) texts.push(ch.transformed_text || ch.raw_text);
+      }
+      const mp3 = await generateMp3BlobCloud(
+        texts,
+        book.narration_atmosphere,
+        (done, total) => setDownloadProgress(`${done}/${total}`)
+      );
+      if (!mp3) {
+        toast.show(
+          'Could not generate cloud MP3 (daily free Workers AI quota may be reached). Download individual chapters or run the local backend for long books.',
+          'error'
+        );
+        return;
+      }
+      triggerBlobDownload(mp3, `${sanitizeFileName(book.title)}_audiobook.mp3`);
+      toast.show(`Downloaded full audiobook MP3 (${(mp3.size / 1024).toFixed(0)} KB).`, 'success');
+    } catch (e) {
+      toast.show(e instanceof Error ? e.message : 'MP3 download failed.', 'error');
+    } finally {
+      setDownloadingMp3(null);
+      setDownloadProgress('');
+    }
+  };
+
   const playOnDeviceFrom = async (startIdx = 0) => {
     if (!book || !passages.length) return;
-    stopOnDeviceSpeech();
+    stopAllOnDevice();
+    const session = playbackSessionRef.current;
+
     if (book.config?.background_ambience) {
       ambienceRef.current?.start(book.narration_atmosphere, 0.035);
     }
     setPlaying(true);
 
     // Check if user downloaded Kokoro-82M neural TTS in Model Manager!
-    const [installedRecs, prefModels] = await Promise.all([
+    const [installedRecs, prefModels, cloudOnline] = await Promise.all([
       localStore.listInstalledModels(),
       localStore.getSetting<Record<'llm' | 'emotion' | 'tts', string>>('preferred_models', {
         llm: 'extractive-builtin',
         emotion: 'lexicon-builtin',
         tts: 'browser-speech',
       }),
+      isWorkersAiOnline(),
     ]);
+    if (session !== playbackSessionRef.current) return;
+
     const installedIds = new Set(installedRecs.map((r) => r.id));
     const kokoroId =
       prefModels.tts && prefModels.tts.startsWith('kokoro') && installedIds.has(prefModels.tts)
@@ -216,59 +369,82 @@ export function PlayerPage({
 
     let idx = Math.max(0, startIdx);
     const next = async () => {
+      if (session !== playbackSessionRef.current) return;
       if (idx >= passages.length) {
         setPlaying(false);
+        setBufferingAudio(false);
         setOnDeviceActiveIdx(-1);
         ambienceRef.current?.stop();
         return;
       }
-      const p = passages[idx];
-      setOnDeviceActiveIdx(idx);
+      const curIdx = idx;
+      const p = passages[curIdx];
+      setOnDeviceActiveIdx(curIdx);
       idx++;
       const text = p.transformed_text || p.text;
 
-      // Try real Kokoro-82M neural voice if downloaded, otherwise FREE Cloudflare Workers AI MeloTTS!
+      // Try real Kokoro-82M neural voice if downloaded, otherwise FREE Cloudflare Workers AI Deepgram Aura-1!
       if (kokoroId) {
+        setBufferingAudio(true);
         const blobUrl = await synthesizeWithKokoro(
           kokoroId,
           text,
           book.narration_atmosphere,
           speed * (book.config?.speaking_speed || 1)
         );
+        if (session !== playbackSessionRef.current) return;
+        setBufferingAudio(false);
         if (blobUrl) {
           const el = new Audio(blobUrl);
+          cloudAudioElRef.current = el;
           el.volume = muted ? 0 : volume;
           el.playbackRate = speed;
           el.onended = () => {
+            if (cloudAudioElRef.current === el) cloudAudioElRef.current = null;
             URL.revokeObjectURL(blobUrl);
             next();
           };
           el.onerror = () => {
+            if (cloudAudioElRef.current === el) cloudAudioElRef.current = null;
             URL.revokeObjectURL(blobUrl);
             next();
           };
           el.play().catch(() => next());
           return;
         }
-      } else if (await isWorkersAiOnline()) {
-        const auraUrl = await synthesizeWithWorkersAiMelo(text, book.narration_atmosphere);
+      } else if (cloudOnline) {
+        const cacheKey = `${p.id}:${book.narration_atmosphere}`;
+        if (!cloudAudioCacheRef.current.has(cacheKey)) setBufferingAudio(true);
+        const auraUrl = await getCloudPassageUrl(p, book.narration_atmosphere);
+        if (session !== playbackSessionRef.current) return;
+        setBufferingAudio(false);
+
         if (auraUrl) {
+          // Prefetch the next passage immediately so playback has zero gaps!
+          if (curIdx + 1 < passages.length) {
+            void getCloudPassageUrl(passages[curIdx + 1], book.narration_atmosphere);
+          }
           const el = new Audio(auraUrl);
+          cloudAudioElRef.current = el;
           el.volume = muted ? 0 : volume;
           el.playbackRate = speed;
           el.onended = () => {
-            URL.revokeObjectURL(auraUrl);
+            if (cloudAudioElRef.current === el) cloudAudioElRef.current = null;
             next();
           };
           el.onerror = () => {
-            URL.revokeObjectURL(auraUrl);
+            if (cloudAudioElRef.current === el) cloudAudioElRef.current = null;
             next();
           };
-          el.play().catch(() => next());
+          el.play().catch(() => {
+            if (session === playbackSessionRef.current) next();
+          });
           return;
         }
       }
 
+      if (session !== playbackSessionRef.current) return;
+      setBufferingAudio(false);
       speakOnDevice({
         text,
         atmosphere: book.narration_atmosphere,
@@ -279,6 +455,7 @@ export function PlayerPage({
         volume: muted ? 0 : volume,
         onEnd: next,
         onError: () => {
+          if (session !== playbackSessionRef.current) return;
           setPlaying(false);
           ambienceRef.current?.stop();
         },
@@ -290,8 +467,7 @@ export function PlayerPage({
   const togglePlay = () => {
     if (isOnDeviceBook) {
       if (playing) {
-        stopOnDeviceSpeech();
-        ambienceRef.current?.stop();
+        stopAllOnDevice();
         setPlaying(false);
       } else {
         playOnDeviceFrom(onDeviceActiveIdx >= 0 ? onDeviceActiveIdx : 0);
@@ -322,6 +498,8 @@ export function PlayerPage({
   const goChapter = (nextIdx: number) => {
     if (!book?.chapters) return;
     if (nextIdx < 0 || nextIdx >= book.chapters.length) return;
+    stopAllOnDevice();
+    setOnDeviceActiveIdx(-1);
     setChapterIdx(nextIdx);
     setCurrentTime(0);
     setPlaying(false);
@@ -354,6 +532,20 @@ export function PlayerPage({
   };
 
   const handleRegenChapter = async (chId: string) => {
+    if (isOnDeviceBook) {
+      if (activeChapter?.id === chId) {
+        for (const p of passages) {
+          const k = `${p.id}:${book?.narration_atmosphere || 'original'}`;
+          const oldUrl = cloudAudioCacheRef.current.get(k);
+          if (oldUrl) {
+            URL.revokeObjectURL(oldUrl);
+            cloudAudioCacheRef.current.delete(k);
+          }
+        }
+      }
+      toast.show('Cleared cached audio for this chapter — click Play or Download MP3 to re-generate.', 'info');
+      return;
+    }
     setRegenLoading(chId);
     try {
       await api.regenChapter(bookId, chId);
@@ -485,7 +677,27 @@ export function PlayerPage({
           >
             Reconfigure in Studio
           </button>
-          {book.status === 'ready' && (
+          {book.status === 'ready' && isOnDeviceBook && (
+            <button
+              type="button"
+              onClick={handleDownloadBookMp3}
+              disabled={downloadingMp3 !== null}
+              className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-[#163026] hover:bg-[#1F4234] text-white text-xs font-medium disabled:opacity-60"
+            >
+              {downloadingMp3 === 'full_book' ? (
+                <>
+                  <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                  Building MP3 {downloadProgress}
+                </>
+              ) : (
+                <>
+                  <Download className="w-3.5 h-3.5" />
+                  Download Full Book MP3
+                </>
+              )}
+            </button>
+          )}
+          {book.status === 'ready' && !isOnDeviceBook && (
             <a
               href={`/api/books/${book.id}/download`}
               className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-[#163026] hover:bg-[#1F4234] text-white text-xs font-medium"
@@ -588,9 +800,15 @@ export function PlayerPage({
                   onClick={togglePlay}
                   disabled={!canPlay}
                   className="w-12 h-12 rounded-full bg-[#163026] hover:bg-[#1F4234] dark:bg-[#2A5946] text-white flex items-center justify-center shadow-soft disabled:opacity-40"
-                  aria-label={playing ? 'Pause' : 'Play'}
+                  aria-label={bufferingAudio ? 'Generating audio' : playing ? 'Pause' : 'Play'}
                 >
-                  {playing ? <Pause className="w-5 h-5 fill-current" /> : <Play className="w-5 h-5 fill-current ml-0.5" />}
+                  {bufferingAudio ? (
+                    <Loader2 className="w-5 h-5 animate-spin" />
+                  ) : playing ? (
+                    <Pause className="w-5 h-5 fill-current" />
+                  ) : (
+                    <Play className="w-5 h-5 fill-current ml-0.5" />
+                  )}
                 </button>
                 <button
                   type="button"
@@ -802,7 +1020,27 @@ export function PlayerPage({
                       {regenLoading === ch.id ? <Loader2 className="w-3 h-3 animate-spin" /> : <RefreshCw className="w-3 h-3" />}
                       Regenerate
                     </button>
-                    {ch.status === 'ready' && (
+                    {ch.status === 'ready' && isOnDeviceBook && (
+                      <button
+                        type="button"
+                        onClick={() => handleDownloadChapterMp3(ch)}
+                        disabled={downloadingMp3 !== null}
+                        className="inline-flex items-center gap-1 text-[10px] font-medium text-[#5C625E] dark:text-[#A9B0AC] hover:underline ml-auto disabled:opacity-50"
+                      >
+                        {downloadingMp3 === ch.id ? (
+                          <>
+                            <Loader2 className="w-3 h-3 animate-spin" />
+                            {downloadProgress || 'MP3...'}
+                          </>
+                        ) : (
+                          <>
+                            <Download className="w-3 h-3" />
+                            Download MP3
+                          </>
+                        )}
+                      </button>
+                    )}
+                    {ch.status === 'ready' && !isOnDeviceBook && (
                       <a
                         href={`/api/books/${book.id}/chapters/${ch.id}/audio?download=true`}
                         className="inline-flex items-center gap-1 text-[10px] font-medium text-[#5C625E] dark:text-[#A9B0AC] hover:underline ml-auto"
@@ -855,7 +1093,10 @@ export function PlayerPage({
                   return (
                     <div
                       key={p.id}
-                      onClick={() => p.start_time >= 0 && audioSrc && seekTo(p.start_time)}
+                      onClick={() => {
+                        if (isOnDeviceBook) playOnDeviceFrom(idx);
+                        else if (p.start_time >= 0 && audioSrc) seekTo(p.start_time);
+                      }}
                       className={`rounded-xl p-3.5 border transition-colors cursor-pointer ${
                         isActive
                           ? 'bg-[#EBF1EE]/80 dark:bg-[#1B2B23] border-[#BDD3C7] dark:border-[#345946]'
