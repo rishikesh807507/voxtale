@@ -1,0 +1,17 @@
+# Optional local AI / ML dependencies for enhanced emotion recognition and neural TTS.
+# Optimized for 8 GB system RAM and 4 GB VRAM GPUs (load one model at a time).
+# Install only what you need:
+#   pip install -r backend/requirements-ai-optional.txt
+
+# Emotion Recognition (j-hartmann/emotion-english-distilroberta-base)
+transformers>=4.44.0
+torch>=2.3.0
+
+# Lightweight local neural TTS fallback (Piper TTS)
+piper-tts>=1.2.0
+
+# Cross-platform SAPI wrapper (VoxTale also supports PowerShell System.Speech directly on Windows)
+pyttsx3>=2.90
+
+# Note: For OpenVoice V2 + MeloTTS, install in a dedicated environment or follow:
+# https://github.com/myshell-ai/OpenVoice

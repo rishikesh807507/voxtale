@@ -1,0 +1,90 @@
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+@layer base {
+  html {
+    scroll-behavior: smooth;
+    font-family: 'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;
+    -webkit-font-smoothing: antialiased;
+    -moz-osx-font-smoothing: grayscale;
+  }
+
+  body {
+    @apply bg-[#FAF9F6] text-[#111312] dark:bg-[#0E110F] dark:text-[#F2F4F2];
+  }
+}
+
+/* Subtle minimalist SaaS grid background pattern */
+.bg-grid-pattern {
+  background-image:
+    linear-gradient(to right, rgba(17, 19, 18, 0.042) 1px, transparent 1px),
+    linear-gradient(to bottom, rgba(17, 19, 18, 0.042) 1px, transparent 1px);
+  background-size: 40px 40px;
+}
+
+.dark .bg-grid-pattern {
+  background-image:
+    linear-gradient(to right, rgba(255, 255, 255, 0.038) 1px, transparent 1px),
+    linear-gradient(to bottom, rgba(255, 255, 255, 0.038) 1px, transparent 1px);
+  background-size: 40px 40px;
+}
+
+/* Clean custom audio & config range slider */
+input[type='range'].vox-slider {
+  -webkit-appearance: none;
+  appearance: none;
+  background: transparent;
+  cursor: pointer;
+}
+
+input[type='range'].vox-slider::-webkit-slider-runnable-track {
+  height: 4px;
+  border-radius: 999px;
+  background: #e2e4df;
+}
+
+.dark input[type='range'].vox-slider::-webkit-slider-runnable-track {
+  background: #2b332d;
+}
+
+input[type='range'].vox-slider::-webkit-slider-thumb {
+  -webkit-appearance: none;
+  appearance: none;
+  width: 14px;
+  height: 14px;
+  border-radius: 999px;
+  background: #163026;
+  border: 2px solid #ffffff;
+  box-shadow: 0 1px 4px rgba(0, 0, 0, 0.18);
+  margin-top: -5px;
+  transition: transform 0.15s ease;
+}
+
+.dark input[type='range'].vox-slider::-webkit-slider-thumb {
+  background: #6fa98e;
+  border-color: #151916;
+}
+
+input[type='range'].vox-slider::-webkit-slider-thumb:hover {
+  transform: scale(1.12);
+}
+
+/* Subtle scrollbar */
+::-webkit-scrollbar {
+  width: 7px;
+  height: 7px;
+}
+
+::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+::-webkit-scrollbar-thumb {
+  background: rgba(17, 19, 18, 0.14);
+  border-radius: 999px;
+}
+
+.dark ::-webkit-scrollbar-thumb {
+  background: rgba(255, 255, 255, 0.16);
+}
