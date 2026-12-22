@@ -23,6 +23,7 @@ import {
 import { api } from '../services/api';
 import { speakOnDevice, stopOnDeviceSpeech, WebAudioAmbience } from '../ai/ttsClient';
 import { synthesizeWithKokoro } from '../ai/onDeviceRuntime';
+import { isWorkersAiOnline, synthesizeWithWorkersAiMelo } from '../ai/cloudAi';
 import { localStore } from '../ai/storage';
 import type { Book, Bookmark, Chapter, CharacterItem, Passage, SystemCapabilities } from '../types';
 import { ATMOSPHERE_OPTIONS, CONTENT_FORMAT_OPTIONS, EMOTION_STYLES } from '../utils/constants';
@@ -176,7 +177,9 @@ export function PlayerPage({
       .catch(() => {});
   };
 
-  const isOnDeviceBook = book?.engine_summary?.tts_engine === 'browser_speech';
+  const isOnDeviceBook =
+    book?.engine_summary?.tts_engine === 'browser_speech' ||
+    Boolean(book?.engine_summary?.tts_engine?.startsWith('cf-ai:'));
   const ambienceRef = useRef<WebAudioAmbience | null>(null);
   const [onDeviceActiveIdx, setOnDeviceActiveIdx] = useState(-1);
 
@@ -224,7 +227,7 @@ export function PlayerPage({
       idx++;
       const text = p.transformed_text || p.text;
 
-      // Try real Kokoro-82M neural voice first if downloaded!
+      // Try real Kokoro-82M neural voice if downloaded, otherwise FREE Cloudflare Workers AI MeloTTS!
       if (kokoroId) {
         const blobUrl = await synthesizeWithKokoro(
           kokoroId,
@@ -235,12 +238,30 @@ export function PlayerPage({
         if (blobUrl) {
           const el = new Audio(blobUrl);
           el.volume = muted ? 0 : volume;
+          el.playbackRate = speed;
           el.onended = () => {
             URL.revokeObjectURL(blobUrl);
             next();
           };
           el.onerror = () => {
             URL.revokeObjectURL(blobUrl);
+            next();
+          };
+          el.play().catch(() => next());
+          return;
+        }
+      } else if (await isWorkersAiOnline()) {
+        const auraUrl = await synthesizeWithWorkersAiMelo(text, book.narration_atmosphere);
+        if (auraUrl) {
+          const el = new Audio(auraUrl);
+          el.volume = muted ? 0 : volume;
+          el.playbackRate = speed;
+          el.onended = () => {
+            URL.revokeObjectURL(auraUrl);
+            next();
+          };
+          el.onerror = () => {
+            URL.revokeObjectURL(auraUrl);
             next();
           };
           el.play().catch(() => next());

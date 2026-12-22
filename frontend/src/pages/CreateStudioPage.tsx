@@ -35,6 +35,11 @@ import {
   runOnDeviceLlmIntent,
   runOnDeviceLlmRewrite,
 } from '../ai/onDeviceRuntime';
+import {
+  analyzeWithWorkersAi,
+  isWorkersAiOnline,
+  rewriteWithWorkersAi,
+} from '../ai/cloudAi';
 import { speakOnDevice, stopOnDeviceSpeech, WebAudioAmbience } from '../ai/ttsClient';
 import type { WorkerRequest } from '../ai/aiWorker';
 import type { AnalyzedClientPassage } from '../ai/textEngine';
@@ -364,14 +369,25 @@ export function CreateStudioPage({
           ? prefModels.emotion
           : '';
 
+      const cloudAiReady = !activeLlmId && (await isWorkersAiOnline());
       let transformEngineUsed =
         config.content_format === 'complete'
           ? 'original_preserved'
           : activeLlmId
           ? `webllm:${activeLlmId}`
+          : cloudAiReady
+          ? 'cf-ai:@cf/meta/llama-3.1-8b-instruct-fp8-fast'
           : 'extractive_fallback';
-      let contextEngineUsed = activeLlmId ? `webllm:${activeLlmId}` : 'rule_based_fallback';
-      let emotionEngineUsed = activeEmoId ? `onnx:${activeEmoId}` : 'rule_based_fallback';
+      let contextEngineUsed = activeLlmId
+        ? `webllm:${activeLlmId}`
+        : cloudAiReady
+        ? 'cf-ai:@cf/meta/llama-3.1-8b-instruct-fp8-fast'
+        : 'rule_based_fallback';
+      let emotionEngineUsed = activeEmoId
+        ? `onnx:${activeEmoId}`
+        : cloudAiReady
+        ? 'cf-ai:@cf/meta/llama-3.1-8b-instruct-fp8-fast'
+        : 'rule_based_fallback';
 
       const worker = new Worker(new URL('../ai/aiWorker.ts', import.meta.url), { type: 'module' });
       const runChapter = (ch: Chapter) =>
@@ -410,8 +426,10 @@ export function CreateStudioPage({
           stage_index: Math.min(7, Math.max(2, Math.round(((i + 1) / chapters.length) * 7))),
           total_stages: 7,
           message: activeLlmId
-            ? `Running real AI model (${activeLlmId}) on chapter ${i + 1}/${chapters.length}: ${ch.title}`
-            : `Analyzing chapter ${i + 1}/${chapters.length} (fallback rules — download WebLLM/ONNX in Model Manager for real AI): ${ch.title}`,
+            ? `Running on-device AI (${activeLlmId}) on chapter ${i + 1}/${chapters.length}: ${ch.title}`
+            : cloudAiReady
+            ? `Running Cloudflare Workers AI (Llama 3.2 3B — zero downloads!) on chapter ${i + 1}/${chapters.length}: ${ch.title}`
+            : `Analyzing chapter ${i + 1}/${chapters.length} (fallback rules — connect internet or install models): ${ch.title}`,
           error: '',
           cancel_requested: 0,
           created_at: now,
@@ -423,29 +441,51 @@ export function CreateStudioPage({
         let chapterTransformEng =
           config.content_format === 'complete' ? 'original_preserved' : 'extractive_fallback';
 
-        // 1) REAL WebLLM content rewriting when a WebLLM model is downloaded
-        if (activeLlmId && config.content_format !== 'complete') {
-          const llmRewritten = await runOnDeviceLlmRewrite(
-            activeLlmId,
-            ch.raw_text,
-            ch.title,
-            config.content_format,
-            config.detail_level
-          );
-          if (llmRewritten) {
-            finalTransformed = llmRewritten;
-            chapterTransformEng = `webllm:${activeLlmId}`;
-            transformEngineUsed = chapterTransformEng;
+        // 1) REAL AI content rewriting: downloaded WebLLM first, otherwise FREE Cloudflare Workers AI!
+        if (config.content_format !== 'complete') {
+          if (activeLlmId) {
+            const llmRewritten = await runOnDeviceLlmRewrite(
+              activeLlmId,
+              ch.raw_text,
+              ch.title,
+              config.content_format,
+              config.detail_level
+            );
+            if (llmRewritten) {
+              finalTransformed = llmRewritten;
+              chapterTransformEng = `webllm:${activeLlmId}`;
+              transformEngineUsed = chapterTransformEng;
+            }
+          } else if (cloudAiReady) {
+            const cfRes = await rewriteWithWorkersAi(
+              ch.raw_text,
+              ch.title,
+              config.content_format,
+              config.detail_level,
+              config.language
+            );
+            if (cfRes?.text) {
+              finalTransformed = cfRes.text;
+              chapterTransformEng = cfRes.engine;
+              transformEngineUsed = cfRes.engine;
+            }
           }
         }
 
-        // 2) REAL ONNX Emotion & WebLLM Intent/Context understanding
+        // Re-split passages from the ACTUAL rewritten text so Player matches AI narration!
+        const passagesToAnalyze =
+          finalTransformed !== res.transformedText
+            ? (await runChapter({ ...ch, raw_text: finalTransformed })).passages
+            : res.passages;
+
+        // 2) REAL ONNX Emotion & WebLLM / Cloudflare Workers AI Intent/Context understanding
         let prevCtx = '';
         let llmIntentHits = 0;
+        let cfIntentHits = 0;
         let onnxHits = 0;
         const enrichedPassages: AnalyzedClientPassage[] = [];
-        for (let pIdx = 0; pIdx < res.passages.length; pIdx++) {
-          const p = { ...res.passages[pIdx] };
+        for (let pIdx = 0; pIdx < passagesToAnalyze.length; pIdx++) {
+          const p = { ...passagesToAnalyze[pIdx] };
           if (activeEmoId && config.emotion_detection) {
             const emoRes = await runOnDeviceEmotion(activeEmoId, p.text);
             if (emoRes) {
@@ -474,13 +514,33 @@ export function CreateStudioPage({
               p.emotion_engine = `webllm:${activeLlmId}`;
               llmIntentHits++;
             }
+          } else if (cloudAiReady && pIdx < 14) {
+            const cfIntent = await analyzeWithWorkersAi(
+              p.text,
+              prevCtx,
+              config.narration_atmosphere
+            );
+            if (cfIntent) {
+              p.speaker = cfIntent.speaker || p.speaker;
+              p.emotion = cfIntent.emotion || p.emotion;
+              p.intensity = cfIntent.intensity;
+              p.delivery = cfIntent.delivery || p.delivery;
+              p.speed = cfIntent.speed || p.speed;
+              p.pause_before = cfIntent.pause_before;
+              p.emphasis = cfIntent.emphasis;
+              p.context_note = cfIntent.context_note || p.context_note;
+              p.emotion_engine = cfIntent.engine;
+              cfIntentHits++;
+            }
           }
           prevCtx = p.text.slice(0, 220);
           enrichedPassages.push(p);
         }
         if (llmIntentHits > 0) contextEngineUsed = `webllm:${activeLlmId}`;
+        else if (cfIntentHits > 0) contextEngineUsed = 'cf-ai:@cf/meta/llama-3.1-8b-instruct-fp8-fast';
         if (onnxHits > 0) emotionEngineUsed = `onnx:${activeEmoId}`;
         else if (llmIntentHits > 0) emotionEngineUsed = `webllm:${activeLlmId}`;
+        else if (cfIntentHits > 0) emotionEngineUsed = 'cf-ai:@cf/meta/llama-3.1-8b-instruct-fp8-fast';
 
         const estDur = Math.round((finalTransformed.split(/\s+/).length / (160 * config.speaking_speed)) * 60);
         totalDuration += estDur;
@@ -539,7 +599,7 @@ export function CreateStudioPage({
           transform_engine: transformEngineUsed,
           context_engine: contextEngineUsed,
           emotion_engine: emotionEngineUsed,
-          tts_engine: 'browser_speech',
+          tts_engine: cloudAiReady ? 'cf-ai:@cf/deepgram/aura-1' : 'browser_speech',
         },
         updated_at: new Date().toISOString(),
       };
